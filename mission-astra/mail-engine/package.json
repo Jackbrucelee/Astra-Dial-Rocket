@@ -1,0 +1,14 @@
+{
+  "name": "mission-astra-mail-engine",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Daily reminder / digest mails for Mission Astra over SMTP",
+  "engines": { "node": ">=20.6" },
+  "scripts": {
+    "start": "node --env-file=.env engine.js",
+    "once": "node --env-file=.env engine.js --once",
+    "preview": "node --env-file=.env engine.js --once --dry-run --force",
+    "test-mail": "node --env-file=.env engine.js --test"
+  },
+  "dependencies": { "node-cron": "^3.0.3", "nodemailer": "^6.9.16" }
+}
