@@ -1,0 +1,36 @@
+const assert=require('node:assert/strict');const fs=require('fs');const path=require('path');
+process.env.ASTRA_DATA=path.join(__dirname,'private/test-'+Date.now()+'.json');
+const {server}=require('./secure-server.cjs');
+(async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
+async function call(p,b,cookie){const r=await fetch(base+p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json',...(cookie?{cookie}:{})},...(b?{body:JSON.stringify(b)}:{})});return {status:r.status,data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]};}
+try{
+assert.equal((await call('/rest/v1/mission_records')).status,401);
+const admin=await call('/setup',{email:'admin@example.test',password:'LocalTestPass123!'});assert.equal(admin.status,200);const ac=admin.cookie;
+assert.equal((await call('/setup',{email:'other@example.test',password:'LocalTestPass123!'})).status,409);
+assert.equal((await call('/auth/v1/token',{email:'admin@example.test',password:'wrong'})).status,401);
+for(const role of ['manager','executive','management'])assert.equal((await call('/functions/v1/create-mission-user',{email:role+'@example.test',role,password:'LocalTestPass123!'},ac)).status,200);
+const sessions={};for(const role of ['manager','executive','management'])sessions[role]=(await call('/auth/v1/token',{email:role+'@example.test',password:'LocalTestPass123!'})).cookie;
+assert.equal((await call('/rest/v1/rpc/task_notifications',null,sessions.executive)).status,403);
+assert.equal((await call('/rest/v1/rpc/task_notifications',null,sessions.manager)).status,403);
+assert.equal((await call('/rest/v1/rpc/task_notifications',null,ac)).data.mode,'preview');
+assert.equal((await call('/rest/v1/rpc/task_notifications',{action:'settings',settings:{changes:true,daily:true,hour:9}},ac)).status,200);
+const records=(await call('/rest/v1/mission_records',null,ac)).data;assert.equal(records.filter(r=>r.kind==='tasks').length,31);
+const row={kind:'clients',id:'test-client',owner:'executive@example.test',data:{id:'test-client',name:'Fictitious client',owner:'executive@example.test',ack:'No',notes:''}};
+assert.equal((await call('/rest/v1/mission_records',row,ac)).status,200);
+assert.equal((await call('/rest/v1/mission_records',{...row,id:'hidden',owner:'other@example.test',data:{...row.data,id:'hidden',owner:'other@example.test'}},ac)).status,200);
+assert.equal((await call('/rest/v1/mission_records',null,sessions.executive)).data.filter(r=>r.kind==='clients').length,1);
+assert.equal((await call('/rest/v1/mission_records',{...row,data:{...row.data,ack:'Yes'}},sessions.executive)).status,200);
+assert.equal((await call('/rest/v1/mission_records',{...row,data:{...row.data,name:'Unauthorized rename'}},sessions.executive)).status,403);
+assert.equal((await call('/rest/v1/mission_records',row,sessions.management)).status,403);
+assert.equal((await call('/functions/v1/create-mission-user',{email:'bad@example.test',role:'admin',password:'LocalTestPass123!'},sessions.manager)).status,403);
+const setting=records.find(r=>r.kind==='settings');
+assert.equal((await call('/rest/v1/mission_records',{...setting,data:{...setting.data,approved:true}},sessions.manager)).status,403);
+assert.equal((await call('/rest/v1/mission_records',{...setting,data:{...setting.data,verified:true}},sessions.management)).status,403);
+assert.equal((await call('/rest/v1/mission_records',{...setting,data:{...setting.data,approved:true}},sessions.management)).status,200);
+const users=(await call('/rest/v1/rpc/mission_user_directory',{},ac)).data;const executive=users.find(u=>u.role==='executive');assert.ok(!('hash' in executive));
+assert.equal((await call('/functions/v1/create-mission-user',{action:'edit',id:executive.id,email:executive.email,role:'executive',password:'ChangedTestPass123!'},ac)).status,200);
+assert.equal((await call('/rest/v1/mission_records',null,sessions.executive)).status,401);
+assert.equal((await call('/auth/v1/token',{email:executive.email,password:'LocalTestPass123!'})).status,401);
+assert.equal((await call('/auth/v1/token',{email:executive.email,password:'ChangedTestPass123!'})).status,200);
+console.log('PASS: setup, password login/reset, session revocation, user administration, role denials, assigned-client isolation, approval separation; 31 seeded tasks.');
+}finally{server.close();fs.rmSync(process.env.ASTRA_DATA,{force:true});}})().catch(e=>{console.error(e);process.exitCode=1;});

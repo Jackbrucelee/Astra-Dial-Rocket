@@ -1,0 +1,5 @@
+.env
+node_modules/
+previews/
+sent-log.json
+data/

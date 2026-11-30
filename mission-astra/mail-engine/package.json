@@ -1,14 +1,32 @@
 {
   "name": "mission-astra-mail-engine",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Daily reminder / digest mails for Mission Astra over SMTP",
-  "engines": { "node": ">=20.6" },
+  "description": "Daily reminder / digest mails for Mission Astra (SMTP) with analytics, bounce + spam handling and a role-based dashboard",
+  "engines": {
+    "node": ">=20.6"
+  },
   "scripts": {
     "start": "node --env-file=.env engine.js",
     "once": "node --env-file=.env engine.js --once",
     "preview": "node --env-file=.env engine.js --once --dry-run --force",
-    "test-mail": "node --env-file=.env engine.js --test"
+    "test-mail": "node --env-file=.env engine.js --test",
+    "serve": "node --env-file=.env mailkit/cli.js serve",
+    "stats": "node --env-file=.env mailkit/cli.js stats",
+    "schema": "node mailkit/cli.js schema",
+    "bounces": "node --env-file=.env mailkit/cli.js bounces",
+    "suppress": "node --env-file=.env mailkit/cli.js suppress",
+    "doctor": "node --env-file=.env mailkit/cli.js doctor",
+    "create-admin": "node --env-file=.env mailkit/cli.js create-admin",
+    "reset-password": "node --env-file=.env mailkit/cli.js reset-password",
+    "check": "node --check engine.js && node --check mailkit/index.js && node --check mailkit/server.js",
+    "test": "node test/core.test.js && node test/server.test.js && node test/storage-imap.test.js"
   },
-  "dependencies": { "node-cron": "^3.0.3", "nodemailer": "^6.9.16" }
+  "dependencies": {
+    "node-cron": "^3.0.3",
+    "nodemailer": "^6.9.16"
+  },
+  "optionalDependencies": {
+    "imapflow": "^1.0.0"
+  }
 }

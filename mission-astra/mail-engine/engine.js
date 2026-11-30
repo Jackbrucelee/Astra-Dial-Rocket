@@ -1,6 +1,6 @@
 'use strict';
 // Mission Astra mail engine: daily reminder digests over SMTP (ERPNext "Email Digest" style).
-const nodemailer = require('nodemailer');
+const { createMailerFromEnv } = require('./mailkit');
 const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
@@ -88,10 +88,7 @@ function render(heading, sections, footer) {
 }
 
 const readLog = () => { try { const l = JSON.parse(fs.readFileSync(LOG, 'utf8')); return l.date === todayISO() ? l : { date: todayISO(), sent: [] } } catch { return { date: todayISO(), sent: [] } } };
-const transport = () => nodemailer.createTransport({
-  host: need('SMTP_HOST'), port: Number(env('SMTP_PORT', '587')), secure: env('SMTP_SECURE') === 'true',
-  auth: env('SMTP_USER') ? { user: env('SMTP_USER'), pass: env('SMTP_PASS') } : undefined,
-});
+const mailer = () => createMailerFromEnv(process.env, { appName: 'Mission Astra' });
 
 async function runDigest({ dryRun = false, force = false } = {}) {
   const today = todayISO(), from = env('ACTIVE_FROM'), to = env('ACTIVE_TO');
@@ -101,8 +98,11 @@ async function runDigest({ dryRun = false, force = false } = {}) {
   for (const o of owners) { const d = ownerSections(s, o, today); jobs.push({ key: `${o}:owner`, to: o, ...d, heading: `Your Mission Astra reminders · ${today}`, subjectCounts: d.sections }) }
   const mgr = managerSections(s, today);
   for (const m of env('MANAGER_EMAILS').split(/[,\s;]+/).filter(Boolean)) jobs.push({ key: `${m.toLowerCase()}:manager`, to: m, ...mgr, heading: `Mission Astra daily summary · ${today}`, manager: true });
-  const sentLog = readLog(), tx = dryRun ? null : transport();
-  if (tx) await tx.verify();
+  const sentLog = readLog(), mx = dryRun ? null : mailer();
+  if (mx) await mx.verify();
+  if (mx && env('PROCESS_BOUNCES') === 'true') { // remove freshly bounced / spam-reporting addresses BEFORE sending today's mails
+    try { log('bounce scan:', JSON.stringify(await mx.processBounces({ days: 7 }))) } catch (e) { log('WARN bounce scan failed:', e.message) }
+  }
   if (dryRun) fs.mkdirSync(path.join(__dirname, 'previews'), { recursive: true });
   let sent = 0, failed = 0, skipped = 0;
   for (const j of jobs) {
@@ -112,25 +112,33 @@ async function runDigest({ dryRun = false, force = false } = {}) {
       : `Mission Astra · ${j.sections[0].items.length} overdue, ${j.sections[1].items.length} due today`;
     try {
       if (dryRun) { fs.writeFileSync(path.join(__dirname, 'previews', j.key.replace(/[^a-z0-9]+/gi, '_') + '.html'), body.html); log('[dry-run]', j.to, '|', subject) }
-      else { await tx.sendMail({ from: need('MAIL_FROM'), to: j.to, subject, text: body.text, html: body.html }); sentLog.sent.push(j.key); fs.writeFileSync(LOG, JSON.stringify(sentLog)); log('sent', j.to, '|', subject) }
+      else {
+        const r = await mx.send({ to: j.to, subject, text: body.text, html: body.html, campaign: j.manager ? 'manager-daily' : 'owner-daily' });
+        if (r.skipped) { skipped++; log(`SKIPPED ${j.to}: on the suppression list (${r.reason}).${j.manager ? ' This is a MANAGER address: fix it or restore it in the dashboard.' : ''}`); continue }
+        sentLog.sent.push(j.key); fs.writeFileSync(LOG, JSON.stringify(sentLog)); log('sent', j.to, '|', subject);
+      }
       sent++;
     } catch (e) { failed++; log('FAILED', j.to, e.message) }
   }
-  log(`Digest done: ${sent} ${dryRun ? 'previewed' : 'sent'}, ${skipped} skipped (nothing to report / already sent), ${failed} failed.`);
+  log(`Digest done: ${sent} ${dryRun ? 'previewed' : 'sent'}, ${skipped} skipped (nothing to report / already sent / suppressed), ${failed} failed.`);
   return { sent, failed };
 }
 
 async function main() {
   if (flags.has('--test')) {
     const to = flagVal('--test') || env('MANAGER_EMAILS').split(/[,\s;]+/)[0]; if (!to) throw new Error('Usage: --test you@company.com');
-    const tx = transport(); await tx.verify();
-    await tx.sendMail({ from: need('MAIL_FROM'), to, subject: 'Mission Astra · SMTP test', text: 'SMTP settings work. Daily reminders will be sent from this address.' });
+    const mx = mailer(); await mx.verify();
+    await mx.send({ to, subject: 'Mission Astra · SMTP test', text: 'Mail settings work. Daily reminders will be sent from this address.', campaign: 'smtp-test', track: false });
     return log('Test mail sent to', to);
   }
   if (flags.has('--once') || flags.has('--dry-run')) { const r = await runDigest({ dryRun: flags.has('--dry-run'), force: flags.has('--force') }); process.exit(r.failed ? 1 : 0) }
   const expr = env('DIGEST_CRON', '0 9 * * *');
   if (!cron.validate(expr)) throw new Error(`Invalid DIGEST_CRON: ${expr}`);
   cron.schedule(expr, () => runDigest().catch(e => log('Digest error:', e.message)), { timezone: TZ });
+  if (env('PROCESS_BOUNCES') === 'true') {
+    const bx = env('BOUNCE_CRON', '15 * * * *');
+    cron.schedule(bx, () => mailer().processBounces({ days: 3 }).then(r => log('bounce scan:', JSON.stringify(r)), e => log('WARN bounce scan failed:', e.message)), { timezone: TZ });
+  }
   log(`Mail engine running. Schedule "${expr}" (${TZ}). Ctrl+C to stop.`);
 }
 main().catch(e => { log('Error:', e.message); process.exit(1) });
